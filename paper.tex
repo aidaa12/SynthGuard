@@ -1,0 +1,353 @@
+\documentclass[runningheads]{llncs}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{url}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{multirow}
+\setcounter{tocdepth}{2}
+\graphicspath{{figures/}}
+\title{SynthGuard: A Reproducible Study of Symbolic Repair for Constrained Neural Melody Generation}
+\titlerunning{SynthGuard: Symbolic Repair of Neural Melodies}
+\author{Aida Jemberu\inst{1} \and Senaf Geleta\inst{1}}
+\authorrunning{A. Jemberu and S. Geleta}
+\institute{Columbia University, New York, NY, USA\\
+\email{atj2119@columbia.edu, sfg2131@columbia.edu}}
+\begin{document}
+\maketitle
+\begin{abstract}
+Neural models can produce symbolic music, but their outputs need not obey explicit compositional constraints. For a user who asks for a melody in a particular scale, with bounded intervals and nonoverlapping notes, unrestricted generation can therefore produce an unusable result. We study \emph{SynthGuard}, a small, reproducible neurosymbolic prototype that couples an autoregressive neural melody generator with a constraint checker and an exact minimum-cost repair algorithm. On a restricted eight-note MIDI representation, repair is formulated as shortest-path optimization over allowable pitch and duration assignments. We compare unconstrained generation, per-note greedy projection, finite-budget rejection sampling, minimum-cost repair, and token-masked generation under three constraint regimes. To avoid conflating a prototype with a real-world music model, all reported measurements use a gated recurrent unit trained on a procedurally generated melody corpus. Across 300 trials per regime, unconstrained validity falls from 37.7\% under relaxed specifications to 8.0\% under standard and 5.3\% under strict specifications. Both exact repair and masked generation satisfy all tested constraints; 16-attempt rejection sampling succeeds on 89.7\% of standard and 75.0\% of strict trials. Repair makes an average of 1.64 note edits in the standard regime but substantially reduces output diversity under the strict regime. These results support the feasibility of explicit symbolic enforcement on a controlled benchmark while revealing a concrete tradeoff between guaranteed validity and variety. They do not establish subjective musical quality or performance on human-composed music.
+\keywords{Neurosymbolic AI \and symbolic music \and constrained generation \and dynamic programming \and runtime enforcement}
+\end{abstract}
+
+\section{Introduction}
+Neural sequence models have widened the range of tasks that computers can perform in creative domains. In symbolic music, a model can generate a sequence of pitches, note durations, and other events that a standard MIDI renderer turns into audible material. Music Transformer demonstrated that attention-based models can capture musically meaningful dependencies over longer time spans \cite{huang2019music}, while DeepBach showed how learned models can support user-steerable music generation \cite{hadjeres2017deepbach}. Yet natural-sounding output and satisfaction of explicit user requirements are different objectives. A model may produce a plausible melody that violates a request to stay in a specified scale, avoid overly large leaps, or end on a particular pitch class. These requirements matter even when they are not intended as universal rules of musical composition: they may be part of an educational exercise, an accessibility workflow, or a tightly specified creative task.
+
+One response is to train or fine-tune a model that internalizes a desired convention. Another is to make generation conditional on the convention, constrain the choice of each next token, or reject outputs that do not satisfy the rule. These methods differ in how they use computation, whether they guarantee compliance, and how they change the model's original suggestion. In particular, rejecting an entire melody after discovering one illegal event discards potentially valuable structure; correcting that event locally may inadvertently create a new violation elsewhere. This tension motivates a simple question: \emph{can a symbolic algorithm repair a generated melody with a provably minimal amount of change while preserving more freedom than repeated sampling?}
+
+We investigate this question using a deliberately small symbolic music setting. A melody is represented by exactly eight note events, each with a MIDI pitch and a quantized duration. Notes begin at fixed beat locations, so a duration exceeding one beat violates a chosen monophonic rule. We consider constraints on pitch class and range, duration, maximum interval between neighboring notes, and optional ending cadence. These are task-specific specifications, not claims that music outside these rules is incorrect. The compact representation enables us to state exactly what a valid output is and to compute a minimum-cost repair efficiently.
+
+SynthGuard has two parts. A small gated recurrent unit (GRU) supplies a learned, probabilistic melody distribution, and a symbolic layer decides whether its samples satisfy a specification. When a sample is invalid, a dynamic program searches a layered graph of legal note choices for a valid sequence closest to the original under a transparent edit cost. This repair has an optimality guarantee within the specified representation and cost function. Because a valid output alone is not an adequate experimental claim, we compare this method with raw neural sampling, a simple per-note correction, up to 16 independent attempts at rejection sampling, and an online constrained decoder. The last baseline is especially important: if a small token mask can enforce every tested constraint, then repair needs to justify itself on cost, preservation, or workflow flexibility rather than mere correctness.
+
+\noindent\textbf{Contributions.} The paper makes four bounded contributions:
+\begin{itemize}[leftmargin=*,topsep=2pt,itemsep=1pt]
+\item A formal, inspectable specification language for short monophonic MIDI melodies and an explicit objective for minimal symbolic modification.
+\item An exact dynamic-programming repair procedure with a proof of feasibility and optimality for this restricted specification class, plus a finite-state-style token mask for comparison.
+\item A reproducible five-method comparison across relaxed, standard, and strict constraint regimes, including constraint compliance, editing, model fit, sample diversity, and runtime.
+\item A transparent analysis of failure modes and limits, especially the use of synthetic rather than human-composed music and the distinction between symbolic validity and musical quality.
+\end{itemize}
+
+Our aim is a controlled case study, not a claim of a new general solution to musical creativity or formal verification of arbitrary generators. The strongest result is an empirical demonstration of the narrow conditions under which symbolic repair is an effective, predictable complement to neural generation.
+
+\section{Motivating Example}
+Consider a student composing an eight-note monophonic melody in C major. The assignment requires pitches from C major, no leap greater than seven semitones, no duration longer than a beat, and a final C. A generator might produce a phrase whose third note is F\# or whose second note lasts one-and-a-half beats even though a new note begins one beat later. These do not necessarily make the audio unpleasant; they make it incompatible with the stated task. A conventional generate-and-test pipeline could discard the whole phrase, even if six of the eight notes already conform.
+
+A local correction may also be insufficient. Suppose two consecutive notes are C and B, where the leap is 11 semitones. Snapping B to the nearest C-major pitch retains B, since B belongs to C major, but does nothing to repair the leap. Moving one note can change two adjacent intervals, and changing the final pitch can create an invalid final leap. A repair procedure therefore needs to reason across the entire sequence rather than treating each note independently.
+
+Figure~\ref{fig:example} shows an actual unconstrained sample from the pilot model and a repaired counterpart. In this representation, duration is a length on the horizontal axis; pitch is the vertical position. The repair changes the notes necessary to satisfy the imposed rules. The figure is illustrative of the algorithm and is not a claim about perceived listening quality.
+
+\begin{figure}[t]
+\centering\includegraphics[width=.95\textwidth]{example_piano_roll.pdf}
+\caption{One generated eight-note MIDI example and the minimum-cost repaired sequence under the standard specification. The examples are outputs of the executable prototype. Rectangles encode event pitch and duration.}
+\label{fig:example}
+\end{figure}
+
+The same example points to an important design choice: \emph{repair} must be distinguished from \emph{constrained generation}. A constraint-aware decoder never selects an illegal next event, and may produce a very different phrase. Repair starts with a fixed original sample and searches for a nearby valid alternative. Neither procedure is categorically better. One preserves an existing artifact, while the other constructs a new artifact within the permitted space.
+
+\section{Problem Formulation}
+\subsection{Events, vocabulary, and generation}
+Let a melody of fixed length $n$ be $x=(x_1,\ldots,x_n)$, with each note event $x_i=(p_i,d_i)$. The pitch $p_i$ is an integer MIDI note number, and $d_i$ is a beat duration. For this prototype,
+\begin{equation}
+ n=8,\qquad p_i\in\{60,\ldots,79\},\qquad d_i\in\{0.5,1.0,1.5\}.
+\label{eq:domain}
+\end{equation}
+The onset of note $i$ is fixed at beat $i-1$. We encode each pitch-duration pair as a single token, producing a vocabulary of 60 possible note tokens. A separate start token encodes the requested key. The neural model defines $P_\theta(x\mid k)=\prod_{i=1}^nP_\theta(x_i\mid k,x_{<i})$ and generates a sample through sequential categorical draws. Its role is to supply a learned distribution; it has no built-in guarantee that a sampled phrase satisfies a separate specification.
+
+For MIDI export, one beat is rendered as 0.5 seconds at 120 beats per minute. Quantization is intentional: note onsets and note lengths can then be compared exactly. This paper does not model velocity changes, expressive timing, chords, note-off token pairing, or variable-length pieces. Conventional MIDI libraries are responsible for serializing matched note events, and MIDI event well-formedness is \emph{not} one of the properties evaluated here.
+
+\subsection{Specification semantics}
+A specification $S=(K,L,U,\Delta,D,E)$ contains the permitted scale pitch classes $K$, an inclusive pitch range $[L,U]$, a maximum neighboring pitch leap $\Delta$, an allowed duration set $D$, and an optional set of acceptable ending pitches $E$. We write $x\models S$ when all of the following hold:
+\begin{align}
+ &L\le p_i\le U\quad\wedge\quad (p_i\bmod12)\in K &&\text{for every }i, \label{eq:scale}\\
+ &d_i\in D &&\text{for every }i,\label{eq:duration}\\
+ &|p_i-p_{i-1}|\le\Delta &&\text{for }i=2,\ldots,n,\label{eq:leap}\\
+ &p_n\in E &&\text{if a cadence is required}.\label{eq:end}
+\end{align}
+For the experiments, $D=\{0.5,1.0\}$ is a user requirement. Because each next note begins exactly one beat after the previous note, this also prohibits overlap between successive notes. The restricted interpretation is important: overlapping notes can be musically correct in polyphonic music, and an isolated last note lasting 1.5 beats does not overlap any subsequent note. We still prohibit such a duration because duration membership, not audio overlap alone, is the specification.
+
+The constraints are finite and efficiently checkable. The leap rule is relational between neighbors; the scale and duration rules are unary; the ending rule is positional. The decoder and repair routines treat their conjunction as a hard requirement, in contrast to a soft reward or an informal text instruction.
+
+\subsection{Repair objective and measurement}
+For an initial sequence $x$, the repair procedure seeks a sequence $y$ of the same length and beat onsets satisfying
+\begin{equation}
+ y^*\;\in\;\arg\min_{y\models S}\; C(x,y),\qquad
+ C(x,y)=\sum_{i=1}^n\left(|p_i-\hat p_i|+4|d_i-\hat d_i|\right),
+ \label{eq:repair}
+\end{equation}
+where $y_i=(\hat p_i,\hat d_i)$. The first term penalizes pitch movement in semitones; the second penalizes changed rhythmic duration, with duration measured in beats. The factor 4 is a design choice, not a perceptual estimate. It creates a transparent comparison objective and avoids declaring a musically optimal melody from an arbitrary scalar score. We additionally report the count of note events modified, independent of the weighted cost.
+
+The distinction between \emph{guaranteed validity} and \emph{optimality under an assumed cost} matters. The algorithm is optimal for Eq.~\ref{eq:repair} and Eqs.~\ref{eq:scale}--\ref{eq:end}. It does not prove that the returned melody is optimal with respect to listener preference, style, emotional quality, or any other property not represented by this specification.
+
+\section{SynthGuard System and Baselines}
+Figure~\ref{fig:architecture} summarizes the system and comparison methods. A trained GRU produces a proposed phrase. The checker reports four categories of violations: invalid pitch class or range, forbidden duration, excessive neighboring leap, and incorrect final cadence. The core SynthGuard method computes a globally valid repair. We also instrument four comparison strategies to isolate which benefits arise from formal checking and which arise from the particular repair mechanism.
+\begin{figure}[t]
+\centering\includegraphics[width=\textwidth]{architecture.pdf}
+\caption{Prototype architecture. The repair path starts from a sampled eight-note sequence and enforces a task-specific hard specification. The same trained generator is reused in all comparison conditions.}
+\label{fig:architecture}
+\end{figure}
+
+\paragraph{Unconstrained generation.} We sample eight tokens from the GRU given a C-major start token. This baseline tests how much structural compliance the generator achieves without an enforcement layer. It is evaluated on the same specifications as all other methods, even though no rules are revealed to it during sampling beyond the key conditioning token.
+
+\paragraph{Greedy per-note projection.} Each pitch is independently moved to the nearest legal scale and range pitch; an invalid duration is projected to the nearest allowed duration; if necessary, the final note is moved to the nearest permitted tonic. This baseline is inexpensive but does not reconsider earlier notes after creating new leaps. It exposes the difference between local validity and global correctness.
+
+\paragraph{Finite-budget rejection sampling.} A method samples independently from the same GRU until it finds a valid phrase or reaches a budget of $B=16$ draws. An unsuccessful trial counts as a failure rather than as a valid output. We count attempted draws and wall-clock time. This procedure is correct for every accepted phrase, but may be incomplete under a finite sampling budget.
+
+\paragraph{Minimum-cost symbolic repair.} SynthGuard repairs the \emph{first} generated sample through the dynamic program of Sect.~\ref{sec:algorithm}. It preserves the sample as the object being edited, rather than seeking an unrelated second valid phrase. We compare its measured repair cost and changed-note count against constraint satisfaction and output diversity.
+
+\paragraph{Online masked generation.} At each autoregressive step, a token mask removes any candidate that already violates a local constraint or makes a required ending impossible. The remaining probabilities are renormalized and sampled. This baseline uses no model retraining and ensures that every prefix remains extendable to a complete valid melody. It is stronger than independently masking only the scale, since the mask also enforces duration, leap, and future cadence reachability.
+
+All methods share the trained neural weights and the same representation. Their different access patterns matter: repair and greedy projection use an original sampled artifact, while rejection and masked decoding select outputs through the generator. Directly ranking their edit distances would therefore be misleading. We report edit distance only when a method explicitly modifies the initial sample.
+
+\section{An Exact Symbolic Repair Algorithm}\label{sec:algorithm}
+\subsection{Dynamic-programming recurrence}
+Let $\mathcal P(S)$ denote the finite set of legal pitches, $\mathcal D(S)$ the legal durations, and $\mathcal E(S)$ the permitted final pitches. We first choose for each note the valid duration closest to the original duration. Because durations in this formulation have no cross-event dependency once onsets are fixed, minimizing their cost is independent of the pitch trajectory.
+
+The remaining problem is to choose a sequence of legal pitches. Define
+\begin{equation}
+ F_i(q)=|p_i-q|+\min_{r\in\mathcal P(S):\ |q-r|\le\Delta}F_{i-1}(r),
+ \label{eq:dp}
+\end{equation}
+with base case $F_1(q)=|p_1-q|$. The minimizing predecessor is recorded for backtracking. At the final layer, we select the lowest-cost state in $\mathcal E(S)$ when a final cadence is required, or in $\mathcal P(S)$ otherwise. The solution can be seen as a shortest path in a layered directed acyclic graph whose nodes are possible pitches and whose edges connect pitches within the leap bound.
+
+\begin{algorithm}[t]
+\caption{SynthGuard minimum-cost repair for a fixed-length melody}
+\label{alg:repair}
+\begin{algorithmic}[1]
+\Require Original events $x_{1:n}$; specification $S$
+\State $P\gets\mathcal P(S)$; $D\gets\mathcal D(S)$
+\For{$i=1,\ldots,n$}
+  \State $\hat d_i\gets\arg\min_{d\in D}|d_i-d|$
+\EndFor
+\For{$q\in P$}
+  \State $F_1(q)\gets |p_1-q|$
+\EndFor
+\For{$i=2,\ldots,n$}
+  \For{$q\in P$}
+    \State $F_i(q)\gets |p_i-q|+\min_{r\in P:|q-r|\le\Delta}F_{i-1}(r)$
+    \State Record an argmin predecessor $\pi_i(q)$
+  \EndFor
+\EndFor
+\State $q_n\gets\arg\min_{q\in\mathcal E(S)}F_n(q)$ (or $q\in P$ if no cadence)
+\For{$i=n,\ldots,2$}
+  \State $q_{i-1}\gets\pi_i(q_i)$
+\EndFor
+\State \Return $((q_1,\hat d_1),\ldots,(q_n,\hat d_n))$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Correctness, optimality, and limitations of the guarantee}
+\textbf{Proposition 1 (Validity).} Assume $\mathcal P(S)$, $\mathcal D(S)$, and the required ending set are nonempty, and at least one length-$n$ pitch path obeys the leap bound and ending requirement. Then the algorithm returns a melody satisfying $S$. \emph{Reason.} Every state is a permitted scale/range pitch; every retained transition obeys the maximum leap; the selected final state satisfies the ending rule; and every duration is chosen from $\mathcal D(S)$. These are exactly the four constraint families defined above.
+
+\textbf{Proposition 2 (Minimum edit cost).} Under the same assumptions, the returned melody minimizes $C(x,y)$ among all $y\models S$. \emph{Proof sketch.} Any valid pitch sequence ending at $q$ at step $i$ must have a valid predecessor $r$ satisfying $|q-r|\le\Delta$. By induction, $F_{i-1}(r)$ is the minimum cost of a valid prefix ending at $r$. Minimizing over those predecessors therefore yields the least-cost prefix ending at $q$. Selecting the least-cost permissible final state gives a globally optimal pitch path. Independently choosing each legal duration minimizes the separable duration component. Adding the two optima yields an optimum of Eq.~\ref{eq:repair}.\hfill$\square$
+
+With $m=|\mathcal P(S)|$, time complexity is $O(nm^2+ n|\mathcal D(S)|)$ and the dynamic-programming table requires $O(nm)$ memory for reconstruction. In our benchmark $m\le 12$ and $n=8$, so search is inexpensive. This is not a general theorem for arbitrary temporal logic, unknown note lengths, polyphonic interactions, or constraints coupling distant notes. The conditions that enable the proof are intentionally explicit.
+
+\subsection{Online feasibility masking}
+The comparison decoder performs symbolic inference during sampling rather than afterward. A prospective pitch $q$ at position $i$ is allowed only if it belongs to $\mathcal P(S)$, is within the leap limit of the preceding pitch, and can reach an allowed final pitch in the remaining $n-i$ steps. Backward reachability is computed over $\mathcal P(S)$: set $R_0=\mathcal E(S)$ and recursively define
+\begin{equation}
+ R_{t+1}=\{q\in\mathcal P(S):\exists r\in R_t,\ |q-r|\le\Delta\}.
+\end{equation}
+A candidate at position $i$ is retained only when $q\in R_{n-i}$. If a cadence is not required, reachability is unrestricted. Duration tokens are masked independently by membership in $\mathcal D(S)$. This forms a simple predictive guard, motivated by the broader formal-methods idea of eliminating actions that would make a specification impossible \cite{alshiekh2018shield,nagy2026chopchop}. Because the initial set is nonempty and each step retains at least one path to the target, it can complete every sequence under our feasible benchmark specifications.
+
+\section{Experimental Design}\label{sec:evaluation}
+\subsection{Research questions}
+We study four questions: \textbf{RQ1}, how often does a learned melody generator satisfy explicit rules without enforcement? \textbf{RQ2}, can global symbolic repair overcome failures of local projection and finite-budget filtering? \textbf{RQ3}, how do repair and online masking compare in computational cost and output variety? \textbf{RQ4}, how sensitive are these conclusions to stronger musical constraints?
+
+\subsection{Dataset and generator}
+The experiments use a \emph{synthetic corpus}, not a named music benchmark. We procedurally generate 4,200 eight-note phrases from a small handcrafted musical grammar; 3,600 are used to train and 600 to monitor held-out token loss. The grammar samples among five key labels (C, G, D, F, and A minor), begins on a triadic pitch where possible, makes mostly short moves in the corresponding scale, and favors a tonic ending with probability 0.72. Durations are sampled independently from $\{0.5,1.0,1.5\}$ with probabilities $0.23$, $0.66$, and $0.11$. This is a controllable source of motifs, not an approximation of all musical genres.
+
+The generator is a one-layer GRU with a 32-dimensional token embedding, 64 hidden units, and a linear 60-way output layer. We train with teacher-forced next-token cross-entropy and Adam (learning rate 0.003), for seven epochs, using batches of 96. The random seed is 173. Held-out cross-entropy decreases from approximately 3.00 after the first epoch to 2.50 after the seventh; training and validation losses are retained in the artifact. All evaluation samples are generated with a C-key condition and an independent recorded integer seed. The procedure trains and evaluates on CPU, and no proprietary API or pretrained LLM is needed. Importantly, this is a \emph{neural generative pilot}, not an LLM-based music generation experiment.
+
+\subsection{Constraint regimes and experimental protocol}
+Table~\ref{tab:specs} specifies the three regimes. All insist on C major and durations at most one beat. Standard adds a maximum leap of seven semitones and a final C; strict reduces both range and allowable leap. We generate 300 initial melodies for each regime. The initial melodies are reused across regimes, making rule severity a paired comparison rather than a change in the generator's random input. Each method uses the same trained weights, and each evaluation trial has a deterministic seed. Rejection sampling includes the first unconstrained sample in its 16-attempt budget.
+
+\begin{table}[t]
+\caption{Constraint regimes used for evaluation. Every regime uses C-major pitch classes and permitted durations $\{0.5,1.0\}$ beats.}
+\label{tab:specs}
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+Regime & Pitch range & Maximum leap & Final C required & Attempts (rejection)\\
+\midrule
+Relaxed & 60--79 & 12 & No & 16\\
+Standard & 60--79 & 7 & Yes & 16\\
+Strict & 60--72 & 5 & Yes & 16\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metrics and statistical treatment}
+Our primary metric is \emph{trial success}, the proportion of trials whose method returns a melody satisfying every rule. For rejection sampling, exhaustion of the sample budget counts as failure; for methods that return a melody, success means zero violations. We also report (i) mean number of individual violations and per-category violations in raw output, (ii) count of edited note tokens and weighted repair cost for methods that modify an initial proposal, (iii) median wall-clock milliseconds and mean neural draws, and (iv) two descriptive diversity statistics: the fraction of distinct pitch trigrams across generated outputs and the fraction of unique pitch sequences. We report pitch-class entropy as an additional distributional descriptor. These diversity scores are sample-size dependent and should not be interpreted as aesthetic quality.
+
+We compute the mean log probability per event under the \emph{same} GRU as a model-fit diagnostic. Because the generator itself defines that score, it cannot establish that a human listener would prefer a melody; it may reward overfitted or repetitive outputs. For binary trial success, intervals are two-sided 95\% Clopper--Pearson binomial intervals. All timings are measured on the local CPU and exclude model training, MIDI rendering, CSV writing, plotting, and the offline model-fit scoring step. They are useful for comparing code paths in this implementation but not as hardware-independent performance benchmarks.
+
+\section{Results}\label{sec:results}
+\subsection{Constraint satisfaction}
+Figure~\ref{fig:success} and Table~\ref{tab:results} present the main outcomes. The raw generator satisfies the relaxed constraint regime on 37.7\% of 300 samples, but only 8.0\% under the standard regime and 5.3\% under strict rules. These values demonstrate that even a generator trained on rule-shaped phrases does not reliably satisfy independently specified requirements at inference time.
+
+\begin{figure}[t]
+\centering\includegraphics[width=.91\textwidth]{success_by_spec.pdf}
+\caption{Fraction of trials satisfying all specified constraints, by method and specification strength. Each bar is calculated from 300 deterministic evaluation trials. A rejected attempt budget with no accepted sample is counted as a failed trial.}
+\label{fig:success}
+\end{figure}
+
+\begin{table}[t]
+\caption{Success rates (\%) over 300 trials per method and regime. Parentheses contain exact two-sided 95\% binomial intervals. All observations refer to the synthetic test setting.}
+\label{tab:results}
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+Method & Relaxed & Standard & Strict\\
+\midrule
+Raw sample & 37.7 (32.1--43.4) & 8.0 (5.2--11.7) & 5.3 (3.1--8.5)\\
+Greedy per-note projection & 100.0 (98.8--100) & 93.3 (89.9--95.9) & 85.7 (81.2--89.4)\\
+Rejection, max 16 & 100.0 (98.8--100) & 89.7 (85.7--92.9) & 75.0 (69.7--79.8)\\
+Exact symbolic repair & 100.0 (98.8--100) & 100.0 (98.8--100) & 100.0 (98.8--100)\\
+Online masked generation & 100.0 (98.8--100) & 100.0 (98.8--100) & 100.0 (98.8--100)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Exact repair and online masking return a valid melody in all 300 trials for each regime. This is expected from their constructions, not evidence of learning an unrestricted notion of musical correctness. The exact binomial intervals for observed success of 300/300 still have a lower bound below 100\%, quantifying sampling uncertainty over this generator's distribution. Greedy projection achieves 93.3\% under standard rules but fails on some adjacent-interval constraints after correcting individual notes. Under strict rules its success falls to 85.7\%, precisely the kind of global inconsistency that a sequence-level method addresses.
+
+Finite-budget rejection reaches 89.7\% of trials under standard rules and 75.0\% under strict rules. This baseline never returns a knowingly invalid accepted melody; its lower reported success indicates that it exhausted the budget without finding a valid result. In the strict regime, the distinction between ``every accepted sample is safe'' and ``the task returns a valid sample'' is operationally important.
+
+\subsection{Where uncorrected outputs fail}
+Figure~\ref{fig:violations} decomposes the raw generator's standard-regime violations by type. A single melody may violate more than one category; therefore, category rates need not sum to 100\%. Duration violations occur because the generator retains a positive probability of producing 1.5-beat events, despite the target restriction to one beat or less. Cadence and pitch violations reflect the difference between conditioning on C major and guaranteeing a particular final pitch. Large intervals reflect local probabilistic sampling rather than an error in MIDI serialization.
+\begin{figure}[t]
+\centering\includegraphics[width=.86\textwidth]{raw_violation_types.pdf}
+\caption{Fraction of unconstrained standard-regime melodies violating each property. Categories overlap. This diagnostic isolates the formal requirements that the neural generator fails to enforce reliably.}
+\label{fig:violations}
+\end{figure}
+
+\subsection{Repair cost, runtime, and generation budget}
+Under standard rules, the dynamic-programming repair changes 1.64 of eight note events on average, with a mean weighted cost of 4.80. This count includes a change in pitch or duration, not necessarily both. The mean number of changed duration fields is 0.88. Under strict rules, the average number of edited events rises to 3.98, and mean weighted edit cost rises to 18.78. The direction of change is expected: smaller legal pitch ranges and tighter interval bounds require larger departures from some original samples.
+
+Table~\ref{tab:runtime} reports median measured wall-clock durations for the entire generation-and-enforcement path. Under the standard regime, raw generation takes about 1.10 ms, greedy projection 1.13 ms, exact repair 1.28 ms, and online masking 3.23 ms, while rejection takes 6.19 ms median. Rejection draws 6.58 times per trial on average in the standard case and 8.89 in the strict case, since difficult specifications force repeated samples. These times come from a compact CPU model and in-process Python calls; more expensive neural generators could alter the balance, and model-call budgets would matter more strongly for API-backed systems.
+
+\begin{table}[t]
+\caption{Median end-to-end generation and enforcement time in milliseconds and mean generator draws. The numbers are implementation-specific and exclude training and metric computation.}
+\label{tab:runtime}
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{Standard} & \multicolumn{2}{c}{Strict}\\
+Method & Median ms & Mean draws & Median ms & Mean draws\\
+\midrule
+Raw sample & 1.10 & 1.00 & 1.10 & 1.00\\
+Greedy projection & 1.13 & 1.00 & 1.14 & 1.00\\
+Rejection & 6.19 & 6.58 & 9.77 & 8.89\\
+Exact repair & 1.28 & 1.00 & 1.24 & 1.00\\
+Online masking & 3.23 & 1.00 & 2.32 & 1.00\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A direct speed comparison between repair and masking is only one dimension of the decision. The masking code explicitly checks future reachability during generation and therefore has a larger Python overhead than the post-hoc dynamic program at this small scale. An optimized mask compiled into a larger decoding stack could reverse the measured gap. The measured advantage of repair is specific to the implemented data representation and execution environment.
+
+\subsection{Diversity and model-fit diagnostics}
+Validity alone does not determine whether enforcement leaves a useful variety of outputs. Table~\ref{tab:diversity} reports diversity descriptors. Under standard rules, 94.0\% of repair outputs have distinct pitch sequences within the 300-sample batch and 92.7\% of masked-generation outputs are distinct. Rejection retains only 269 accepted outputs in the standard case and 225 in the strict case, so its batch-level diversity statistics are not perfectly sample-size matched to those of the other methods.
+
+The strict regime reveals the strongest tradeoff. Exact repair returns valid output in every trial but only 61.0\% of its pitch sequences are unique, compared with 90.7\% under online masking. Pitch-class entropy for strict repair is 1.68 bits versus 2.32 bits for masked generation. This suggests that a minimum-distance objective can collapse many distinct invalid source melodies toward a smaller set of legal targets. It is not a proof that masked outputs are musically superior, but it identifies a substantive failure mode for a rigid deterministic repair objective.
+
+\begin{table}[t]
+\caption{Output diversity. Distinct-3-gram is the proportion of unique pitch trigrams among all observed trigrams. Unique-melody is the fraction of nonduplicated pitch sequences. The number of accepted outputs differs for rejection.}
+\label{tab:diversity}
+\centering\small
+\begin{tabular}{llrrrr}
+\toprule
+Regime & Method & Outputs & Distinct 3-gram & Unique melody & Pitch-class entropy\\
+\midrule
+\multirow{4}{*}{Standard}
+& Raw & 300 & 0.237 & 0.963 & 2.641\\
+& Rejection & 269 & 0.195 & 0.911 & 2.265\\
+& Repair & 300 & 0.206 & 0.940 & 2.447\\
+& Masked & 300 & 0.198 & 0.927 & 2.451\\
+\midrule
+\multirow{4}{*}{Strict}
+& Raw & 300 & 0.237 & 0.963 & 2.641\\
+& Rejection & 225 & 0.122 & 0.831 & 1.987\\
+& Repair & 300 & 0.105 & 0.610 & 1.680\\
+& Masked & 300 & 0.118 & 0.907 & 2.318\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The same model is used to compute log probability of generated or modified outputs. In the standard setting, mean event log probabilities are approximately $-2.44$ for raw sampling, $-2.22$ for repair, $-2.17$ for masked generation, and $-2.05$ for accepted rejection outputs. Rejection selects samples that satisfy restrictions from the same distribution and is therefore selection-biased toward certain outcomes. The observed differences should not be recast as aesthetic preferences, and without a human listening evaluation we cannot make a credible claim that one method produces better music.
+
+\section{Discussion and Threats to Validity}
+\subsection{What the results establish}
+The strongest conclusion is narrow and algorithmic: for finite-length quantized monophonic melodies with unary note constraints and neighboring leap restrictions, a dynamic program can find an edit-minimal valid output efficiently. This guarantee holds by construction, and the executable tests check the result against an independent validity predicate. The observed 100\% compliance across 900 repair trials is consistent with the proof, but neither empirical measurement nor the proof covers arbitrary music-generation settings.
+
+The empirical comparison adds a second insight. The choice between \emph{repairing an existing phrase} and \emph{generating directly in a valid space} should depend on the application. Post-hoc repair is useful when a human has already selected or edited a draft, since it offers a close valid alternative. Online masking is attractive when no original melody must be retained, since the model can use the constraints to guide its choices instead of forcing every sample toward a nearby legal path. With strict constraints, our deterministic edit-minimizing repair is visibly less diverse than masked generation. Future repair objectives could include multiple optimal solutions, randomized tie-breaking, probability-weighted candidate selection, or learned musical preferences.
+
+\subsection{Internal validity}
+We use fixed seeds, identical neural weights, clearly defined rules, and recorded attempts. The metrics are computed from exported trial tables, and the implementation includes brute-force cross-checks of the dynamic program on small instances. These features make the narrow conclusions inspectable. Nonetheless, the comparison is not perfectly symmetric: the repair baseline receives a completed unconstrained phrase, while the mask changes the sampling distribution at each step; rejection may use up to 16 phrases; and per-method timing contains differing amounts of Python overhead. We do not pretend that identical wall-clock runtime implies identical compute across architectures.
+
+The edit objective and its coefficient 4 are subjective modeling choices. Counting a changed note token treats a one-semitone shift and a twelve-semitone shift equally, whereas the weighted cost does not. Both are imperfect proxies for how disruptive a change sounds. A different edit metric or random tie-breaking could change which phrases are selected and the measured diversity. Repeating the study with alternative costs is therefore a necessary follow-up rather than an optional refinement.
+
+\subsection{External and construct validity}
+The largest limitation is the data source. The GRU was trained on 3,600 motifs from a handcrafted synthetic grammar, not on a public corpus of human-composed MIDI. Training and evaluation both use an eight-note token format and fixed onsets. The model therefore does not represent modern long-form music systems or the behavior of a commercial text-to-music model. We also use a small GRU instead of the LLM-guided generator envisaged in the initial project abstract. This substitution creates a runnable proof of concept but does not test all the claims that could be made about LLM music generation.
+
+The specification encodes user-imposed constraints, not objective musical truth. A chromatic note, a long duration, a wide leap, or overlapping notes may be intentional and desirable in other styles. We explicitly restrict these properties for a C-major monophonic exercise. Future work should expand to variable lengths, polyphony, melodic motifs, chords, style-sensitive rules, and longer-range dependencies. Such extensions could break the separability used in the optimality proof and require more general constraint solving or search.
+
+Finally, diversity statistics measure combinatorial variety, not artistic merit. Pitch-class entropy misses rhythm, phrase organization, and expression; distinct trigrams are sensitive to sample count. We have not conducted a listening study, collected human ratings, measured perceptual similarity to the original phrase, or compared against stronger neural music systems on real datasets. No claim about subjective musicality, broad deployment, or artistic superiority follows from these numbers.
+
+\section{Related Work}
+\subsection{Neural symbolic-music generation}
+Music Transformer \cite{huang2019music} develops attention mechanisms for longer-range structure in generated music. DeepBach \cite{hadjeres2017deepbach} shows that conditional neural generation can be steered by positional constraints on notes, rhythms, and cadences. Anticipation-RNN \cite{hadjeres2018anticipation} incorporates user-specified unary constraints through an architecture designed to propagate information about future restrictions. These papers establish that constrained music generation is an active research area; our prototype does not claim to introduce the concept. Instead, we study a simple, fixed-interface post-hoc repair operator and compare it directly with token masking and rejection sampling under transparent rules.
+
+More recently, Huang et al. \cite{huang2024rules} guide symbolic music diffusion with nondifferentiable requirements, demonstrating a substantially more sophisticated interaction between learned distributions and external constraints than our compact GRU baseline. NeuralConstraints \cite{vassallo2025neural} combines a learned generator with a constraint-based compositional mechanism, again underscoring that the research question is not whether these paradigms can ever be combined. SynthGuard's specific contribution is the cost-minimality proof and controlled five-way comparison for a deliberately small melody representation. As a result, its findings are best interpreted as a teaching-scale systems study rather than a performance challenge to those larger systems.
+
+\subsection{Formal enforcement and constrained decoding}
+Alshiekh et al. \cite{alshiekh2018shield} introduce shielding for reinforcement learning, synthesizing reactive mechanisms that rule out actions inconsistent with temporal logic requirements. SynthGuard borrows the general principle of separating a learned decision process from a symbolic enforcer, but our tested rules are finite sequence constraints, not temporal logic formulas for interactive environments. ChopChop \cite{nagy2026chopchop} studies semantically constrained language-model output and the challenge of steering partial generations toward satisfying completions. Our masked generation baseline mirrors the idea of checking whether a partial output remains completable, while the repair procedure operates only after a full melody has been produced. Neither method is an implementation of ChopChop's general semantic decoding machinery.
+
+Syntax-guided synthesis \cite{alur2013sygus} formalizes the search for programs satisfying logical constraints within a restricted candidate language. Our work shares its emphasis on an explicit solution space and verifiable specification, but a note sequence is not claimed to be a general-purpose program. The layered shortest-path formulation is a simpler optimization problem tailored to our local melody rules. Professor Santolucito's human-in-the-loop synthesis work for musical live coding \cite{santolucito2021live} provides a related example of program-synthesis techniques applied to music technology, although our problem uses automated checking and repair rather than interactive live-coding assistance.
+
+\subsection{Music-generation evaluation}
+Quantitative evaluations of music models require care because validity, diversity, and perceived quality are distinct properties. Yang and Lerch \cite{yang2020eval} discuss objective measures for music generation, while more recent rule-guided approaches \cite{huang2024rules} evaluate whether external requirements are met. We adopt structural metrics that are directly interpretable for our specification and avoid treating model probability or pitch entropy as a human quality score. This allows the paper to test its mathematical and engineering claims without implying evidence that the experimental setup does not supply.
+
+\section{Conclusion}
+SynthGuard combines a small learned melody generator with explicit symbolic checking and an exact minimum-cost repair algorithm for quantized, monophonic MIDI sequences. Under three sets of user-imposed constraints, raw neural generation frequently violates the specification. Exact repair and an online feasibility mask satisfy all tested constraints; independent rejection sampling loses reliability as specifications tighten. Our strictest regime also shows that guaranteed validity and minimal alteration of each individual draft do not guarantee diversity across a collection of repaired outputs. The practical choice between repair and constrained generation therefore depends on whether the user values preserving a particular draft or exploring a broad space of valid melodies. The next research steps are to evaluate public human-composed MIDI corpora, vary the edit objective, include listeners, and extend the specification beyond local fixed-length rules. The accompanying code and full trial data make the present controlled proof of concept reproducible.
+
+\appendix
+\section{Reproducibility Details}
+\subsection{Software, seeds, and artifacts}
+The artifact consists of \texttt{synthguard.py}, \texttt{extra\_figures.py}, a saved PyTorch model, a training-loss table, all 4,500 trial-method records (300 trials $\times$ three regimes $\times$ five methods), aggregate summaries, diversity calculations, vector figures, and example MIDI outputs. Python dependencies are PyTorch, NumPy, SciPy, Pandas, Matplotlib, and PrettyMIDI. The random seed for network initialization and corpus generation is 173. Evaluation samples use deterministic integer seeds beginning at 100000 and increasing by 101 between trials. The generator weights remain unchanged across methods. Rejection candidates use deterministically derived independent seeds; the first attempt is the raw sample for that trial.
+
+For a fresh run, executing \texttt{python synthguard.py} performs repair correctness tests, trains the GRU, evaluates all methods, and regenerates tables, figures, and example MIDI files. To evaluate with the saved model, execute \texttt{python synthguard.py --eval-only --trials 300}. Training and results are stored in the \texttt{results/} directory. Because wall-clock measurements depend on hardware, reruns on different machines should be expected to give different milliseconds even if validity and edit counts are reproducible.
+
+\subsection{Executable checks and invariants}
+The implementation checks a small collection of repair instances against exhaustive enumeration over every feasible three-note output. Each result is checked against the exact minimum objective value. It also runs constraint verification after every repaired full-length sequence and tests random inputs under every specification. These checks support the implementation's correctness but are not exhaustive validation over all possible eight-note samples. The formal proof in Sect.~\ref{sec:algorithm} supplies the general result for the stated restricted domain.
+
+The output checker is intentionally separate from the repair procedure: the checker counts scale/range, duration, leap, and ending violations directly from the decoded note sequence. The masked decoder checks future ending reachability before each choice. This reduces the chance that a broken implementation could appear successful merely because repair and evaluation used an identical internal accept/reject decision.
+
+\begin{thebibliography}{13}
+\bibitem{alur2013sygus} Alur, R., et al.: Syntax-guided synthesis. In: FMCAD, pp. 1--8 (2013). \url{https://people.csail.mit.edu/rishabh/papers/sygusFMCAD13.pdf}
+\bibitem{alshiekh2018shield} Alshiekh, M., Bloem, R., Ehlers, R., K\"onighofer, B., Niekum, S., Topcu, U.: Safe reinforcement learning via shielding. In: AAAI, vol. 32 (2018). \url{https://ojs.aaai.org/index.php/AAAI/article/view/11797}
+\bibitem{hadjeres2017deepbach} Hadjeres, G., Pachet, F., Nielsen, F.: DeepBach: A steerable model for Bach chorales generation. In: ICML, PMLR 70, pp. 1362--1371 (2017). \url{https://proceedings.mlr.press/v70/hadjeres17a.html}
+\bibitem{hadjeres2018anticipation} Hadjeres, G., Nielsen, F.: Anticipation-RNN: Enforcing unary constraints in sequence generation, with application to interactive music generation. Neural Computing and Applications (2018). \url{https://doi.org/10.1007/s00521-018-3868-4}
+\bibitem{huang2019music} Huang, C.-Z.A., et al.: Music Transformer: Generating music with long-term structure. In: ICLR (2019). \url{https://openreview.net/forum?id=rJe4ShAcF7}
+\bibitem{huang2024rules} Huang, Y., Ghatare, A., Liu, Y., Hu, Z., Zhang, Q., Sastry, C.S., Gururani, S., Oore, S., Yue, Y.: Symbolic music generation with non-differentiable rule guided diffusion. In: ICML, PMLR 235, pp. 19772--19797 (2024). \url{https://proceedings.mlr.press/v235/huang24g.html}
+\bibitem{nagy2026chopchop} Nagy, S., Zhou, T., Polikarpova, N., D'Antoni, L.: ChopChop: A programmable framework for semantically constraining the output of language models. Proceedings of the ACM on Programming Languages, POPL (2026). \url{https://doi.org/10.1145/3776708}
+\bibitem{santolucito2021live} Santolucito, M.: Human-in-the-loop program synthesis for live coding. In: FARM, pp. 47--53 (2021). \url{https://www.marksantolucito.com/papers/farm2021.pdf}
+\bibitem{vassallo2025neural} Vassallo, J.S., Sandred, O., Vincenot, J.: NeuralConstraints: Integrating a neural generative model with constraint-based composition. Frontiers in Computer Science (2025). \url{https://doi.org/10.3389/fcomp.2025.1543074}
+\bibitem{yang2020eval} Yang, L.-C., Lerch, A.: On the evaluation of generative models in music. Neural Computing and Applications (2020). \url{https://doi.org/10.1007/s00521-018-3849-7}
+\end{thebibliography}
+\end{document}
