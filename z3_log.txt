@@ -1,0 +1,21 @@
+A. DP vs Z3 (300 drafts per regime)
+relaxed equal cost 300 | DP cost equals saved results 300 | same melody 290 | median ms DP 0.185 Z3 18.91 | unique DP 289 Z3 289
+standard equal cost 300 | DP cost equals saved results 300 | same melody 282 | median ms DP 0.170 Z3 30.01 | unique DP 282 Z3 282
+strict equal cost 300 | DP cost equals saved results 300 | same melody 286 | median ms DP 0.093 Z3 21.60 | unique DP 183 Z3 183
+B. Rules that link distant notes (Z3 only)
+standard note3=note7 solved 300 | plain DP already satisfies 72 | mean cost 4.80 -> 8.20 | median ms 30.33 | matches per-pitch DP 300
+standard pitch at most twice solved 300 | plain DP already satisfies 49 | mean cost 4.80 -> 10.28 | median ms 63.24 
+strict note3=note7 solved 300 | plain DP already satisfies 148 | mean cost 18.78 -> 20.71 | median ms 20.69 | matches per-pitch DP 300
+strict pitch at most twice solved 300 | plain DP already satisfies 21 | mean cost 18.78 -> 30.10 | median ms 61.42 
+C. Clipping only (strict window 60-72, no other rule)
+raw unique 289
+clip to window unique 198
+repair window+scale unique 198
+repair window+scale+leap unique 197
+repair window+scale+final C unique 185
+repair leap+final C, no window unique 279
+repair strict unique 183
+raw melodies with a note above 72: 171 | share of notes above 72: 0.366
+D. Masking vs the model conditioned on validity (20,000 seeds, uncapped rejection)
+standard valid 2693 | logprob conditional -2.038 (se 0.009) masked -2.171 (se 0.025) | unique per 300: conditional 0.891 [0.857, 0.927] masked 0.927
+strict valid 1580 | logprob conditional -1.866 (se 0.011) masked -2.124 (se 0.027) | unique per 300: conditional 0.775 [0.733, 0.820] masked 0.907

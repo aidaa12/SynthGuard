@@ -1,4 +1,4 @@
-# SynthGuard: A Reproducible Study of Symbolic Repair for Constrained Neural Melody Generation
+# SynthGuard: A Study of Symbolic Repair for Constrained Neural Melody Generation
 
 **Authors:** Aida Jemberu and Senaf Geleta, Columbia University.
 
@@ -14,7 +14,7 @@ SynthGuard is a controlled proof-of-concept study investigating symbolic repair 
 
 The symbolic checker enforces pitch-class membership, pitch range, allowed note durations, maximum adjacent pitch intervals and an optional final tonic.
 
-The optimality guarantee applies only to the specified melody representation, constraints and weighted edit-cost function. The study does not evaluate musical quality, human-composed music, pretrained language models or polyphonic generation. Solver-based repair using Z3 remains future work.
+The optimality guarantee applies only to the specified melody representation, constraints and weighted edit-cost function. The study does not evaluate musical quality, human-composed music, pretrained language models or polyphonic generation. `z3_repair.py` encodes the same repair as weighted MaxSAT, solves it with Z3, and compares it with the dynamic program.
 
 ## Installation
 
@@ -62,8 +62,19 @@ python -u -c "import synthguard as s, torch; torch.set_num_threads(1); m=s.TinyG
 
 The supplementary experimental outputs are recorded in `extra_checks_log.txt` and `additional_statistics_log.txt`.
 
+## Solver comparison and ablation
+
+```bash
+python z3_repair.py
+```
+
+This reproduces Tables 6 and 7, the pitch-window ablation and the masking reference in the paper. It uses the saved model and does not overwrite the original results. A sample run is in `z3_log.txt`.
+
 ## Repository contents
 
+- `z3_repair.py`: MaxSAT/Z3 repair, long-range rules, ablation and masking reference.
+- `z3_log.txt`, `results/z3_results.csv`: Output of `z3_repair.py`.
+- `paper_figures.py`: Redraws Figs. 2-5 of the paper.
 - `synthguard.py`: Neural generator, symbolic checker, repair algorithm, baseline methods and evaluation code.
 - `extra_figures.py`: Additional plotting code.
 - `requirements.txt`: Python dependencies.

@@ -4,3 +4,4 @@ scipy>=1.9
 matplotlib>=3.5
 torch>=2.0
 pretty_midi>=0.2.10
+z3-solver>=4.12
