@@ -1,60 +1,90 @@
-# SynthGuard: a reproducible neurosymbolic melody-repair pilot
+# SynthGuard: A Reproducible Study of Symbolic Repair for Constrained Neural Melody Generation
 
-**Paper:** `paper.pdf` (18-page Springer LNCS document)
+**Authors:** Aida Jemberu and Senaf Geleta, Columbia University.
 
-**Authors listed in the manuscript:** Aida Jemberu (atj2119), Senaf Geleta (sfg2131).
+## Overview
 
-## What this artifact does
-
-This is a self-contained *proof-of-concept* experiment, not an evaluation on a public real-music corpus or a large pretrained language model. It trains a small autoregressive GRU on **procedurally generated eight-note monophonic melodies**, and evaluates five methods:
+SynthGuard is a controlled proof-of-concept study investigating symbolic repair for constrained neural melody generation. It uses a small autoregressive GRU trained on procedurally generated eight-note monophonic melodies and evaluates five methods:
 
 1. Unconstrained generation.
-2. Independent per-note greedy projection.
-3. Rejection sampling with 16 attempts.
-4. Exact, minimum-cost symbolic repair by dynamic programming.
-5. Online constrained generation with a future-reachability mask.
+2. Greedy per-note projection.
+3. Rejection sampling with a maximum of 16 attempts.
+4. Exact minimum-cost symbolic repair using dynamic programming.
+5. Online constrained generation with future-reachability masking.
 
-The checker enforces a selected C-major pitch range, allowed durations, maximum adjacent pitch leap, and optional final tonic. These rules are intentionally *requirements of a chosen composition task* and are not general statements about what constitutes valid music.
+The symbolic checker enforces pitch-class membership, pitch range, allowed note durations, maximum adjacent pitch intervals and an optional final tonic.
 
-**The code does not implement a theorem prover, an LLM, arbitrary temporal logic, or expressive polyphonic MIDI editing.** The paper carefully avoids those claims. The symbolic repair's exact optimality applies only to the specified finite melody representation and cost function.
+The optimality guarantee applies only to the specified melody representation, constraints and weighted edit-cost function. The study does not evaluate musical quality, human-composed music, pretrained language models or polyphonic generation. Solver-based repair using Z3 remains future work.
 
-## Run
+## Installation
 
-Install Python 3.10+ packages listed in `requirements.txt` and run:
+Install Python 3.10 or later and the required dependencies:
 
 ```bash
-python synthguard.py
+python -m pip install -r requirements.txt
 ```
 
-This trains the GRU, runs implementation checks, evaluates 300 melody samples per specification regime, writes tables and MIDI examples, and makes vector plots. The random seed for training is `173`. To rerun only the experiments with the supplied trained model:
+## Reproducing the experiments
+
+To train the GRU and evaluate all five methods across the three constraint regimes:
+
+```bash
+python synthguard.py --trials 300
+```
+
+To evaluate the existing trained model without retraining:
 
 ```bash
 python synthguard.py --eval-only --trials 300
 ```
 
-The measured millisecond timings depend on the CPU and load; the constraints and methods are otherwise deterministic under saved weights and seeds. Main output files:
+These commands regenerate the experimental results. Runtime measurements may vary across hardware and software environments.
 
-- `results/trial_results.csv`: 4,500 rows, one per trial/method/regime.
-- `results/summary.csv`: success rates, exact binomial confidence bounds, timing, draw counts, etc.
-- `results/diversity.csv`: diversity metrics calculated from generated sequences.
-- `results/train_losses.csv`: neural training and held-out token losses.
-- `results/model.pt`: trained neural weights.
-- `figures/*.pdf`: vector figures used in the paper.
-- `samples/*.mid`: examples from the same generator.
+The training seed is 173. The evaluation uses 300 initial melodies per constraint regime, producing 4,500 trial-method records.
 
-For the manuscript, compile the source from this folder with:
+## Additional verification
+
+The supplementary verification function performs 100 exhaustive optimality comparisons under the standard and strict specifications using three- and four-note sequences. All 100 comparisons passed.
+
+An additional experiment evaluated the saved GRU using 20,000 seeds ranging from 1,000,000 to 1,019,999. The observed raw constraint satisfaction rates were:
+
+| Specification | Validity |
+|---|---:|
+| Relaxed | 39.850% |
+| Standard | 13.465% |
+| Strict | 7.900% |
+
+To reproduce these checks without retraining or overwriting the original experimental results:
 
 ```bash
-pdflatex paper.tex
-pdflatex paper.tex
+python -u -c "import synthguard as s, torch; torch.set_num_threads(1); m=s.TinyGRU(); m.load_state_dict(torch.load('results/model.pt',map_location='cpu',weights_only=False)['state']); m.eval(); s.extra_checks(m)"
 ```
 
-This requires Springer's `llncs.cls` package, used unmodified. The bibliography is included in the `.tex` file for ease of editing.
+The supplementary experimental outputs are recorded in `extra_checks_log.txt` and `additional_statistics_log.txt`.
 
-## Research transparency and submission check
+## Repository contents
 
-This manuscript was drafted with assistance and the included pilot was executed in this working environment. It **should not be represented as experiments that the named students independently conducted**. Before submission, both authors should review and rerun the code, verify all claims and references, and decide whether to use this pilot or replace it with their own implementation and empirical results. Check that the course permits the intended level of AI assistance and disclose it if required. Do not describe the synthetic motifs as real compositions or the GRU as a pretrained LLM.
+- `synthguard.py`: Neural generator, symbolic checker, repair algorithm, baseline methods and evaluation code.
+- `extra_figures.py`: Additional plotting code.
+- `requirements.txt`: Python dependencies.
+- `results/model.pt`: Saved trained GRU weights.
+- `results/trial_results.csv`: Original trial-level experimental metrics.
+- `results/summary.csv`: Aggregate experimental results.
+- `results/diversity.csv`: Output diversity metrics.
+- `results/train_losses.csv`: Training and held-out losses.
+- `figures/`: Experimental and illustrative figures.
+- `samples/`: Generated MIDI examples.
+- `extra_checks_log.txt`: Supplementary optimality and sampling verification results.
+- `additional_statistics_log.txt`: Additional training-corpus and evaluation statistics.
 
-## License / data
+## Research transparency and AI assistance
 
-The original input motifs are generated procedurally by `synthetic_phrase`; no human-music dataset was redistributed. External papers and their authors are acknowledged in the bibliography. The MIDI examples are produced by the supplied model, not copied from third-party songs.
+AI assistance was used in developing the original pilot implementation, conducting the original computational experiments, drafting the manuscript and reviewing its technical accuracy. The original pilot should not be represented as having been conducted independently without AI assistance.
+
+Aida Jemberu subsequently executed the supplementary brute-force optimality tests, the 20,000-seed sampling experiment and additional training-corpus and evaluation checks locally using the saved model. The resulting logs are included for transparency.
+
+The study uses synthetic data and makes no claims about perceived musical quality or artistic superiority.
+
+## Data provenance
+
+The training melodies are generated procedurally using the `synthetic_phrase` function. No human-composed music dataset was used or redistributed. The MIDI examples are generated by the supplied model or its symbolic enforcement methods.

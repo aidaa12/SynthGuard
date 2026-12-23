@@ -1,0 +1,4 @@
+Brute force passed
+relaxed: 39.8500%
+standard: 13.4650%
+strict: 7.9000%

@@ -331,6 +331,45 @@ def make_charts(df,s):
     ax.bar(range(4),counts);ax.set_xticks(range(4),['Scale/range','Duration/overlap','Large leap','Final cadence']);ax.set_ylabel('Melodies with violation (%)')
     ax.spines[['top','right']].set_visible(False);fig.tight_layout();fig.savefig(ROOT/'figures'/'raw_violation_types.pdf',bbox_inches='tight');plt.close(fig)
 
+
+def extra_checks(model):
+    rng = np.random.default_rng(0)
+
+    for spec in SPECS[1:]:
+        for n in (3, 4):
+            choices = [
+                (p, d)
+                for p in spec.pitches()
+                for d in spec.allowed_durations
+            ]
+
+            cands = [
+                c for c in itertools.product(choices, repeat=n)
+                if valid([TOKEN_INDEX[x] for x in c], spec)
+            ]
+
+            for _ in range(25):
+                s = rng.integers(0, V, size=n).tolist()
+                _, cost = repair_dp(s, spec)
+
+                best = min(
+                    sum(price(a, b) for a, b in zip(decode(s), c))
+                    for c in cands
+                )
+
+                assert abs(cost - best) < 1e-7
+
+    print("Brute force passed")
+
+    fresh = [
+        model.sample(seed=s)[0]
+        for s in range(1_000_000, 1_020_000)
+    ]
+
+    for spec in SPECS:
+        rate = np.mean([valid(x, spec) for x in fresh])
+        print(f"{spec.name}: {rate:.4%}")
+
 if __name__=='__main__':
     ap=argparse.ArgumentParser();ap.add_argument('--eval-only',action='store_true');ap.add_argument('--train-only',action='store_true');ap.add_argument('--trials',type=int,default=180);args=ap.parse_args()
     test_repair()

@@ -1,0 +1,18 @@
+
+TRAINING DATA
+C-major training phrases: 705
+relaxed validity: 38.7234%
+standard validity: 28.5106%
+strict validity: 14.1844%
+Ends on C: 75.3191%
+
+ORIGINAL EVALUATION
+Standard raw trials: 300
+Ends on C: 25.6667%
+standard greedy edited notes: 1.5933
+strict greedy edited notes: 3.8600
+
+ADDITIONAL 20,000 SEEDS
+Ends on C: 34.1600%
+
+All additional statistics completed.
